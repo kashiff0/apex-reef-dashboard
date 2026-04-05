@@ -1,0 +1,100 @@
+/* ── Reset + Base ─────────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: #0a0e14;
+  color: #fff;
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 100vh;
+}
+button { font-family: inherit; cursor: pointer; }
+textarea, input { font-family: inherit; }
+
+/* ── Animations ───────────────────────────────────────────────────────────── */
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+@keyframes fadeSlideIn { from{opacity:0;transform:translateY(-8px)} to{opacity:1;transform:translateY(0)} }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Modal ────────────────────────────────────────────────────────────────── */
+.modal-overlay {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,0.7);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 1000;
+  backdrop-filter: blur(4px);
+}
+.modal {
+  background: #0f1419;
+  border: 1px solid rgba(255,255,255,0.07);
+  border-radius: 16px;
+  padding: 28px 32px;
+  max-width: 380px; width: 90%;
+}
+.modal-msg { font-size: 14px; color: #e6e6e6; margin-bottom: 20px; line-height: 1.6; }
+.modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.btn {
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 8px; color: #e6e6e6;
+  font-size: 13px; font-weight: 500;
+  padding: 8px 16px;
+  transition: background 0.15s;
+}
+.btn:hover { background: rgba(255,255,255,0.1); }
+.btn-danger { background: rgba(239,68,68,0.2); border-color: rgba(239,68,68,0.35); color: #ef4444; }
+.btn-danger:hover { background: rgba(239,68,68,0.3); }
+.btn-secondary { background: rgba(59,130,246,0.15); border-color: rgba(59,130,246,0.3); color: #93c5fd; }
+.btn-secondary:hover { background: rgba(59,130,246,0.25); }
+.btn-primary { background: rgba(34,197,94,0.2); border-color: rgba(34,197,94,0.35); color: #22c55e; }
+.btn-primary:hover { background: rgba(34,197,94,0.3); }
+.btn-sm { padding: 5px 11px; font-size: 12px; }
+
+.hidden { display: none !important; }
+.spinner {
+  display: inline-block; width: 14px; height: 14px;
+  border: 2px solid rgba(255,255,255,0.15);
+  border-top-color: #22c55e; border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  vertical-align: middle; margin-right: 6px;
+}
+
+/* ── Settings form ────────────────────────────────────────────────────────── */
+.form-input {
+  width: 100%;
+  background: #141b24;
+  border: 1px solid rgba(255,255,255,0.07);
+  border-radius: 8px; color: #e6e6e6;
+  font-size: 14px; padding: 9px 12px; outline: none;
+  transition: border-color 0.15s;
+}
+.form-input:focus { border-color: rgba(34,197,94,0.4); }
+.form-input::placeholder { color: rgba(255,255,255,0.2); }
+
+/* ── Program textarea ─────────────────────────────────────────────────────── */
+.prog-textarea {
+  width: 100%; min-height: 300px;
+  background: #0a0e14;
+  border: 1px solid rgba(255,255,255,0.07);
+  border-radius: 10px; color: #e6e6e6;
+  font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.7;
+  padding: 14px; resize: vertical; outline: none;
+  transition: border-color 0.15s;
+}
+.prog-textarea:focus { border-color: rgba(34,197,94,0.4); }
+
+/* Animated items */
+.anim { animation: fadeSlideIn 0.25s ease; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 2px; }
+
+/* ── Chat panel ───────────────────────────────────────────────────────────────── */
+#chat-panel { font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; }
+#chat-messages::-webkit-scrollbar { width: 3px; }
+#chat-messages::-webkit-scrollbar-track { background: transparent; }
+#chat-messages::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 2px; }
+#chat-input:focus { outline: none; border-color: rgba(59,130,246,0.4) !important; }
