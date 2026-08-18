@@ -34,6 +34,12 @@ apex-dashboard/
 ├── server.js          Node.js proxy + static file server
 ├── package.json
 ├── settings.json      Auto-created on first save (gitignored)
+├── jebao/             Gizwits LAN protocol port for Jebao devices
+│   ├── protocol.js    Packet framing + bit packing
+│   ├── device.js      TCP connection, login, status, control
+│   ├── discovery.js   UDP broadcast discovery
+│   ├── manager.js     Device registry + UI snapshots
+│   └── models/        Per-product-key device definitions (from jebao_aqua-homeassistant, MIT)
 └── public/
     ├── index.html
     ├── styles.css
@@ -53,6 +59,30 @@ Targets **Neptune Apex Fusion firmware 5.x+** JSON REST API:
 | PUT | `/rest/progs/<did>` | Write outlet program |
 
 Default credentials on most Apex units: username `admin`, password `1234`.
+
+## Jebao Devices (Wavemakers, Return Pumps, Dosers, LED Lights)
+
+The **Jebao** tab controls Wi-Fi Jebao/Jecod devices directly over your LAN — no cloud,
+no Home Assistant. Devices must be set up once with the Jebao Aqua phone app (to join
+your Wi-Fi), after which the dashboard talks to them locally via the Gizwits LAN protocol.
+
+- **Scan Network** finds devices via UDP broadcast (port 12414) and lets you add them.
+- Supported devices get switches, mode selectors, flow/speed sliders, and fault alerts.
+- State updates are push-based over TCP (port 12416) — changes made in the app or by
+  timers show up instantly.
+- Added devices are saved in `settings.json` and reconnect automatically on restart.
+- Jebao state is also included in the AI insight/chat context.
+
+If a device shows as **Unsupported** during a scan, its product key isn't in the bundled
+model definitions — report it to the upstream project (link below) and copy the new
+`<product_key>.json` into `jebao/models/` once available.
+
+Protocol implementation and device model definitions are ported from the excellent
+[chrisc123/jebao_aqua-homeassistant](https://github.com/chrisc123/jebao_aqua-homeassistant)
+Home Assistant integration (MIT licensed).
+
+> ⚠️ Dosing pump support upstream is community-contributed beta. Double-check any doser
+> channel switches do what you expect before trusting livestock to them.
 
 ## Polling
 

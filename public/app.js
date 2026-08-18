@@ -108,12 +108,33 @@ const S = {
   wqCompare:       [],
   wqForm:          { date: new Date().toISOString().slice(0,10), type:'manual', source:'', params:{}, notes:'' },
   wqAddError:      null,
+  // Jebao devices
+  jebaoDevices:    [],        // snapshot from /api/jebao/devices
+  jebaoLoaded:     false,
+  jebaoDiscovering:false,
+  jebaoDiscovered: null,      // null = never scanned; [] = scanned, none found
+  jebaoError:      null,
+  jebaoBusy:       {},        // deviceId -> true while a control call is in flight
   // Sensor history
   sensorHistory:   {},        // probe name -> last 20 values
   outletHistory:   [],        // 7-day runtime [{date,label,minutes}]
   probeHistory:    { Temp: [], pH: [] },
   pollTimer:       null,
 };
+
+// ── Confirm modal (markup lives in index.html) ────────────────────────────────
+function showModal(msg, onConfirm) {
+  const overlay = document.getElementById('modal-overlay');
+  document.getElementById('modal-msg').textContent = msg;
+  const confirmBtn = document.getElementById('modal-confirm');
+  const fresh = confirmBtn.cloneNode(true);   // drop any previous confirm handler
+  confirmBtn.parentNode.replaceChild(fresh, confirmBtn);
+  fresh.addEventListener('click', () => {
+    overlay.classList.add('hidden');
+    onConfirm();
+  });
+  overlay.classList.remove('hidden');
+}
 
 // ── API ───────────────────────────────────────────────────────────────────────
 const API = {
@@ -1059,6 +1080,126 @@ function waterQualityHTML() {
   return tabs;
 }
 
+// ── Jebao tab ─────────────────────────────────────────────────────────────────
+const JEBAO_TYPE_ICONS = { wavemaker:'🌊', returnpump:'🔄', doser:'💧', light:'💡', unknown:'🔌' };
+
+function jebaoControlHTML(dev, c) {
+  const busy = S.jebaoBusy[dev.id];
+  const dis  = (!dev.connected || busy) ? 'opacity:0.4;pointer-events:none' : '';
+  const lab  = `<div style="font-size:11px;font-weight:600;color:rgba(255,255,255,0.45);margin-bottom:6px">${c.label}</div>`;
+
+  if (c.kind === 'switch') {
+    const on = c.value === true;
+    return `<div style="${dis}">${lab}
+      <button data-jebao-switch="${dev.id}" data-jebao-attr="${c.name}" data-jebao-next="${on ? 0 : 1}"
+        style="width:44px;height:24px;border-radius:12px;border:none;cursor:pointer;position:relative;
+        background:${on ? '#22c55e' : 'rgba(255,255,255,0.12)'};transition:background 0.2s">
+        <span style="position:absolute;top:3px;${on ? 'right:3px' : 'left:3px'};width:18px;height:18px;
+          border-radius:50%;background:#fff"></span>
+      </button></div>`;
+  }
+  if (c.kind === 'select') {
+    const opts = (c.options || []).map(o =>
+      `<option value="${o.value}" ${o.value === c.value ? 'selected' : ''}>${o.label}</option>`).join('');
+    return `<div style="${dis}">${lab}
+      <select data-jebao-select="${dev.id}" data-jebao-attr="${c.name}" class="form-input"
+        style="padding:6px 10px;font-size:12px">${opts}</select></div>`;
+  }
+  if (c.kind === 'number') {
+    const val = c.value === null ? '' : c.value;
+    return `<div style="${dis}">${lab}
+      <div style="display:flex;align-items:center;gap:10px">
+        <input type="range" data-jebao-range="${dev.id}" data-jebao-attr="${c.name}"
+          min="${c.min}" max="${c.max}" value="${val === '' ? c.min : val}" style="flex:1;accent-color:#3b82f6"/>
+        <span data-jebao-range-val style="font-family:${M};font-size:12px;min-width:28px;text-align:right">${val === '' ? '—' : val}</span>
+      </div></div>`;
+  }
+  return '';
+}
+
+function jebaoDeviceCardHTML(dev) {
+  const icon = JEBAO_TYPE_ICONS[dev.deviceType] || '🔌';
+  const dot = dev.connected
+    ? `<span style="width:6px;height:6px;border-radius:50%;background:#22c55e;display:inline-block;box-shadow:0 0 6px rgba(34,197,94,0.5)"></span><span style="font-size:10px;color:rgba(255,255,255,0.35)">Connected</span>`
+    : `<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block"></span><span style="font-size:10px;color:rgba(255,255,255,0.35)" title="${dev.lastError || ''}">Offline</span>`;
+
+  const activeFaults = dev.faults.filter(f => f.active);
+  const faultsHTML = activeFaults.length
+    ? `<div style="margin-top:12px;padding:8px 12px;background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);border-radius:8px;font-size:11px;color:#ef4444">
+        ⚠️ ${activeFaults.map(f => f.label).join(' · ')}</div>`
+    : '';
+
+  const controlsHTML = dev.controls.length
+    ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin-top:14px">
+        ${dev.controls.map(c => jebaoControlHTML(dev, c)).join('')}</div>`
+    : `<div style="margin-top:12px;font-size:12px;color:rgba(255,255,255,0.3)">No controls available</div>`;
+
+  return Card(`
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font-size:20px">${icon}</span>
+        <div>
+          <div style="font-size:14px;font-weight:600">${dev.name}</div>
+          <div style="font-size:10px;color:rgba(255,255,255,0.3)">${dev.deviceTypeLabel} · ${dev.ip}</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        ${dot}
+        <button data-jebao-remove="${dev.id}" title="Remove device"
+          style="background:none;border:none;color:rgba(255,255,255,0.25);cursor:pointer;font-size:14px;padding:4px">✕</button>
+      </div>
+    </div>
+    ${faultsHTML}
+    ${controlsHTML}
+  `, 'padding:18px;margin-bottom:12px');
+}
+
+function jebaoHTML() {
+  const deviceCards = S.jebaoDevices.length
+    ? S.jebaoDevices.map(jebaoDeviceCardHTML).join('')
+    : Card(`<div style="text-align:center;padding:12px 0;color:rgba(255,255,255,0.35);font-size:13px">
+        No Jebao devices added yet.<br/>
+        <span style="font-size:11px">Devices must be set up in the Jebao Aqua app first and on the same network.</span>
+      </div>`, 'padding:20px;margin-bottom:12px');
+
+  let discoverHTML = '';
+  if (S.jebaoDiscovered !== null) {
+    const rows = S.jebaoDiscovered.length ? S.jebaoDiscovered.map(d => {
+      let action;
+      if (d.alreadyAdded)   action = `<span style="font-size:11px;color:rgba(255,255,255,0.3)">Added</span>`;
+      else if (!d.supported) action = `<span style="font-size:11px;color:#f59e0b" title="Unknown product key — report it to the jebao_aqua-homeassistant project">Unsupported</span>`;
+      else action = `<button class="btn btn-primary" style="padding:4px 12px;font-size:11px"
+        data-jebao-add-ip="${d.ip}" data-jebao-add-pk="${d.productKey}" data-jebao-add-uid="${d.uidAscii || d.uid || ''}">Add</button>`;
+      return `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.05)">
+        <div>
+          <div style="font-size:12px;font-weight:600">${d.ip}</div>
+          <div style="font-size:10px;color:rgba(255,255,255,0.3);font-family:${M}">${d.productKey}${d.firmware ? ' · fw ' + d.firmware : ''}</div>
+        </div>${action}</div>`;
+    }).join('')
+    : `<div style="font-size:12px;color:rgba(255,255,255,0.35);padding:8px 0">No devices answered the broadcast. Make sure they're powered, on Wi-Fi, and on this subnet.</div>`;
+    discoverHTML = `<div style="margin-top:12px">${rows}</div>`;
+  }
+
+  return `
+    ${deviceCards}
+    ${Card(`
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <div>
+          <div style="font-size:13px;font-weight:600">Find devices</div>
+          <div style="font-size:11px;color:rgba(255,255,255,0.3)">Scans the local network (UDP broadcast)</div>
+        </div>
+        <button id="jebao-discover-btn" class="btn btn-secondary" ${S.jebaoDiscovering ? 'disabled' : ''}>
+          ${S.jebaoDiscovering ? 'Scanning…' : 'Scan Network'}</button>
+      </div>
+      ${discoverHTML}
+      ${S.jebaoError ? `<div style="margin-top:10px;font-size:12px;color:#ef4444">${S.jebaoError}</div>` : ''}
+    `, 'padding:18px')}
+    <div style="font-size:9px;color:rgba(255,255,255,0.2);margin-top:8px;text-align:center">
+      Local Gizwits LAN control · protocol from
+      <a href="https://github.com/chrisc123/jebao_aqua-homeassistant" target="_blank" style="color:rgba(255,255,255,0.3)">jebao_aqua-homeassistant</a> (MIT)
+    </div>`;
+}
+
 // ── Settings tab ──────────────────────────────────────────────────────────────
 function settingsHTML() {
   return `<div style="max-width:480px">
@@ -1096,6 +1237,7 @@ function render() {
   const tabs = [
     { id:'dashboard',     label:'Dashboard',     icon:'📊' },
     { id:'programming',   label:'Programming',   icon:'⚙️' },
+    { id:'jebao',         label:'Jebao',         icon:'🌊' },
     { id:'waterquality',  label:'Water Quality',  icon:'🧪' },
     { id:'settings',      label:'Settings',      icon:'🔧' },
   ];
@@ -1120,6 +1262,7 @@ function render() {
   let content = '';
   if (S.tab === 'dashboard')    content = dashboardHTML();
   if (S.tab === 'programming')  content = programmingHTML();
+  if (S.tab === 'jebao')        content = jebaoHTML();
   if (S.tab === 'waterquality') content = waterQualityHTML();
   if (S.tab === 'settings')     content = settingsHTML();
 
@@ -1152,6 +1295,7 @@ function render() {
 
   if (S.tab === 'settings') prefillSettings();
   if (S.tab === 'programming' && S.allOutputs.length === 0) fetchAllOutputs();
+  if (S.tab === 'jebao' && !S.jebaoLoaded) fetchJebaoDevices();
   if (S.tab === 'waterquality' && S.wqRecords.length === 0 && !S._wqFetching) fetchWaterQuality();
   if (S.tab === 'waterquality' && (S.wqTab === 'log' || S.wqTab === 'charts')) requestAnimationFrame(mountWqCharts);
 
@@ -1207,6 +1351,43 @@ function attachListeners() {
 
     // Test connection
     if (e.target.closest('#test-btn')) { testConnection(); return; }
+
+    // Jebao: toggle switch
+    const jsw = e.target.closest('[data-jebao-switch]');
+    if (jsw) { jebaoControl(jsw.dataset.jebaoSwitch, jsw.dataset.jebaoAttr, +jsw.dataset.jebaoNext); return; }
+
+    // Jebao: discovery
+    if (e.target.closest('#jebao-discover-btn')) { jebaoDiscover(); return; }
+
+    // Jebao: add discovered device
+    const jadd = e.target.closest('[data-jebao-add-ip]');
+    if (jadd) { jebaoAddDevice(jadd.dataset.jebaoAddIp, jadd.dataset.jebaoAddPk, jadd.dataset.jebaoAddUid); return; }
+
+    // Jebao: remove device
+    const jdel = e.target.closest('[data-jebao-remove]');
+    if (jdel) {
+      const id = jdel.dataset.jebaoRemove;
+      const dev = S.jebaoDevices.find(d => d.id === id);
+      showModal(`Remove ${dev ? dev.name : 'this device'} from the dashboard? The device itself keeps running.`, () => {
+        API.del(`/api/jebao/devices/${id}`).then(() => fetchJebaoDevices()).catch(() => {});
+      });
+      return;
+    }
+  });
+
+  // Jebao: select + slider commits (change), slider live label (input)
+  root.addEventListener('change', e => {
+    const jsel = e.target.closest('[data-jebao-select]');
+    if (jsel) { jebaoControl(jsel.dataset.jebaoSelect, jsel.dataset.jebaoAttr, +jsel.value); return; }
+    const jrange = e.target.closest('[data-jebao-range]');
+    if (jrange) { jebaoControl(jrange.dataset.jebaoRange, jrange.dataset.jebaoAttr, +jrange.value); return; }
+  });
+  root.addEventListener('input', e => {
+    const jrange = e.target.closest('[data-jebao-range]');
+    if (jrange) {
+      const label = jrange.parentElement.querySelector('[data-jebao-range-val]');
+      if (label) label.textContent = jrange.value;
+    }
   });
 
   // Programming outlet selection
@@ -1549,6 +1730,64 @@ async function saveProgram() {
   render();
 }
 
+// ── Jebao fetch / control ─────────────────────────────────────────────────────
+async function fetchJebaoDevices() {
+  try {
+    const data = await API.get('/api/jebao/devices');
+    if (Array.isArray(data)) {
+      S.jebaoDevices = data;
+      S.jebaoLoaded = true;
+      if (S.tab === 'jebao') render();
+    }
+  } catch (_) {}
+}
+
+async function jebaoControl(id, attr, value) {
+  if (S.jebaoBusy[id]) return;
+  S.jebaoBusy[id] = true;
+  S.jebaoError = null;
+  render();
+  try {
+    await API.put(`/api/jebao/devices/${id}/control`, { updates: { [attr]: value } });
+    // Optimistic update; the next poll confirms against real device state.
+    const dev = S.jebaoDevices.find(d => d.id === id);
+    const ctl = dev && dev.controls.find(c => c.name === attr);
+    if (ctl) ctl.value = ctl.kind === 'switch' ? !!value : value;
+  } catch (e) {
+    S.jebaoError = `${attr}: ${e.message}`;
+  }
+  delete S.jebaoBusy[id];
+  render();
+  setTimeout(fetchJebaoDevices, 800);
+}
+
+async function jebaoDiscover() {
+  if (S.jebaoDiscovering) return;
+  S.jebaoDiscovering = true;
+  S.jebaoError = null;
+  render();
+  try {
+    S.jebaoDiscovered = await API.post('/api/jebao/discover', {});
+  } catch (e) {
+    S.jebaoError = e.message;
+  }
+  S.jebaoDiscovering = false;
+  render();
+}
+
+async function jebaoAddDevice(ip, productKey, uid) {
+  S.jebaoError = null;
+  try {
+    await API.post('/api/jebao/devices', { ip, productKey, uid });
+    if (S.jebaoDiscovered)
+      S.jebaoDiscovered = S.jebaoDiscovered.map(d => d.ip === ip ? { ...d, alreadyAdded: true } : d);
+    await fetchJebaoDevices();
+  } catch (e) {
+    S.jebaoError = e.message;
+    render();
+  }
+}
+
 // ── Water quality fetch ───────────────────────────────────────────────────────
 async function fetchWaterQuality() {
   if (S._wqFetching) return;
@@ -1607,4 +1846,6 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(fetchOutletHistory, 30 * 60 * 1000);
   setInterval(fetchProbeHistory,  10 * 60 * 1000);
   setInterval(fetchAiInsight,     15 * 60 * 1000);
+  // Jebao devices push state to the server; poll the server while the tab is open
+  setInterval(() => { if (S.tab === 'jebao') fetchJebaoDevices(); }, 5000);
 });

@@ -1,6 +1,7 @@
 const express = require('express');
 const path    = require('path');
 const fs      = require('fs');
+const { JebaoManager } = require('./jebao/manager');
 
 const app           = express();
 const PORT          = process.env.PORT || 3000;
@@ -18,6 +19,10 @@ AON/AOF = outlet following its program (healthy). MON/MOF = manual override (fla
 
 Normal reef parameters: Temp 76–80°F, pH 8.1–8.4.
 Kalk doser runtime: 10–30 min/day is typical. >60 min/day may indicate a pH or dosing issue.
+
+You may also see data from Jebao Wi-Fi devices (wavemakers, return pumps, dosing pumps,
+LED lights) controlled locally by this dashboard. Flag any active Jebao faults and any
+device showing connected=false.
 
 Response style:
 - Be concise and direct — this is a dashboard widget.
@@ -121,6 +126,17 @@ function loadSettings() {
 function saveSettings(s) {
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(s, null, 2));
 }
+
+// ── Jebao devices (Gizwits LAN) ───────────────────────────────────────────────
+const jebao = new JebaoManager({
+  modelsDir: path.join(__dirname, 'jebao', 'models'),
+  loadDevices: () => loadSettings().jebaoDevices || [],
+  saveDevices: (list) => {
+    const s = loadSettings();
+    s.jebaoDevices = list;
+    saveSettings(s);
+  },
+});
 
 // ── Firmware mode detection ───────────────────────────────────────────────────
 let sessionCookie = null;
@@ -291,6 +307,9 @@ async function buildTankContext() {
   const history  = loadHistory();
   const today    = new Date().toISOString().slice(0, 10);
 
+  let jebaoDevices = [];
+  try { jebaoDevices = jebao.aiContext(); } catch (_) {}
+
   return {
     timestamp:     new Date().toISOString(),
     probes,
@@ -298,6 +317,7 @@ async function buildTankContext() {
     probeSeries:   { Temp: extractSeries('Temp'), pH: extractSeries('pH') },
     todayRuntimes: history[today] || {},
     outletHistory: history,
+    jebaoDevices,
   };
 }
 
@@ -312,6 +332,7 @@ app.put('/api/settings', (req, res) => {
   if (!ip) return res.status(400).json({ error: 'IP is required' });
   const existing = loadSettings();
   saveSettings({
+    ...existing,   // keep jebaoDevices and any future keys
     ip:             ip.trim(),
     username:       username || 'admin',
     password:       password || existing.password || '',
@@ -645,9 +666,53 @@ app.get('/api/water-quality/compare', (_req, res) => {
   res.json(comparisons);
 });
 
+// ── Jebao devices (Gizwits LAN) ───────────────────────────────────────────────
+app.get('/api/jebao/devices', (_req, res) => {
+  res.json(jebao.snapshot());
+});
+
+app.post('/api/jebao/discover', async (_req, res) => {
+  try {
+    res.json(await jebao.discover());
+  } catch (e) { res.status(502).json({ error: e.message }); }
+});
+
+app.post('/api/jebao/devices', (req, res) => {
+  try {
+    const { ip, productKey, name, uid } = req.body;
+    res.json(jebao.addDevice({ ip, productKey, name, uid }));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.put('/api/jebao/devices/:id', (req, res) => {
+  try {
+    const { name } = req.body;
+    if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
+    res.json(jebao.renameDevice(req.params.id, name.trim()));
+  } catch (e) { res.status(404).json({ error: e.message }); }
+});
+
+app.delete('/api/jebao/devices/:id', (req, res) => {
+  try {
+    jebao.removeDevice(req.params.id);
+    res.json({ ok: true });
+  } catch (e) { res.status(404).json({ error: e.message }); }
+});
+
+app.put('/api/jebao/devices/:id/control', async (req, res) => {
+  try {
+    const updates = req.body.updates;
+    if (!updates || typeof updates !== 'object' || !Object.keys(updates).length)
+      return res.status(400).json({ error: 'updates object required' });
+    await jebao.setAttributes(req.params.id, updates);
+    res.json({ ok: true });
+  } catch (e) { res.status(502).json({ error: e.message }); }
+});
+
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
   console.log(`\n  🐠  Apex Dashboard → http://localhost:${PORT}\n`);
   setTimeout(updateOutletHistory, 5000);
   setInterval(updateOutletHistory, 30 * 60 * 1000);
+  jebao.start();   // reconnect saved Jebao devices
 });
