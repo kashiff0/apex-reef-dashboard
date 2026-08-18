@@ -115,6 +115,9 @@ const S = {
   jebaoDiscovered: null,      // null = never scanned; [] = scanned, none found
   jebaoError:      null,
   jebaoBusy:       {},        // deviceId -> true while a control call is in flight
+  jebaoAddIp:      '',        // "Add by IP" field (kept in state so re-renders don't clear it)
+  jebaoAddingIp:   false,
+  jebaoNotice:     null,      // non-error status line under the scan card
   // Sensor history
   sensorHistory:   {},        // probe name -> last 20 values
   outletHistory:   [],        // 7-day runtime [{date,label,minutes}]
@@ -1174,9 +1177,10 @@ function jebaoHTML() {
         <div>
           <div style="font-size:12px;font-weight:600">${d.ip}</div>
           <div style="font-size:10px;color:rgba(255,255,255,0.3);font-family:${M}">${d.productKey}${d.firmware ? ' · fw ' + d.firmware : ''}</div>
+          ${d.mac ? `<div style="font-size:9px;color:rgba(255,255,255,0.2);font-family:${M}">${d.mac}</div>` : ''}
         </div>${action}</div>`;
     }).join('')
-    : `<div style="font-size:12px;color:rgba(255,255,255,0.35);padding:8px 0">No devices answered the broadcast. Make sure they're powered, on Wi-Fi, and on this subnet.</div>`;
+    : `<div style="font-size:12px;color:rgba(255,255,255,0.35);padding:8px 0">No devices answered the scan. Make sure they're powered and on Wi-Fi — then add one directly by IP below (find it in your router's client list).</div>`;
     discoverHTML = `<div style="margin-top:12px">${rows}</div>`;
   }
 
@@ -1186,12 +1190,24 @@ function jebaoHTML() {
       <div style="display:flex;align-items:center;justify-content:space-between">
         <div>
           <div style="font-size:13px;font-weight:600">Find devices</div>
-          <div style="font-size:11px;color:rgba(255,255,255,0.3)">Scans the local network (UDP broadcast)</div>
+          <div style="font-size:11px;color:rgba(255,255,255,0.3)">Broadcast + subnet sweep on this network</div>
         </div>
         <button id="jebao-discover-btn" class="btn btn-secondary" ${S.jebaoDiscovering ? 'disabled' : ''}>
           ${S.jebaoDiscovering ? 'Scanning…' : 'Scan Network'}</button>
       </div>
       ${discoverHTML}
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06)">
+        <div style="font-size:12px;font-weight:600;margin-bottom:2px">Add by IP</div>
+        <div style="font-size:11px;color:rgba(255,255,255,0.3);margin-bottom:8px">
+          For a pump or doser the scan can't see — client isolation, a guest SSID, or a separate VLAN.</div>
+        <div style="display:flex;gap:8px">
+          <input data-jebao-ip-input class="form-input" style="flex:1;font-family:${M};font-size:12px"
+            placeholder="192.168.1.42" value="${S.jebaoAddIp}" ${S.jebaoAddingIp ? 'disabled' : ''}/>
+          <button id="jebao-add-ip-btn" class="btn btn-primary" style="font-size:12px" ${S.jebaoAddingIp ? 'disabled' : ''}>
+            ${S.jebaoAddingIp ? 'Probing…' : 'Add'}</button>
+        </div>
+      </div>
+      ${S.jebaoNotice ? `<div style="margin-top:10px;font-size:12px;color:#22d3ee">${S.jebaoNotice}</div>` : ''}
       ${S.jebaoError ? `<div style="margin-top:10px;font-size:12px;color:#ef4444">${S.jebaoError}</div>` : ''}
     `, 'padding:18px')}
     <div style="font-size:9px;color:rgba(255,255,255,0.2);margin-top:8px;text-align:center">
@@ -1359,6 +1375,9 @@ function attachListeners() {
     // Jebao: discovery
     if (e.target.closest('#jebao-discover-btn')) { jebaoDiscover(); return; }
 
+    // Jebao: manual add by IP
+    if (e.target.closest('#jebao-add-ip-btn')) { jebaoAddByIp(); return; }
+
     // Jebao: add discovered device
     const jadd = e.target.closest('[data-jebao-add-ip]');
     if (jadd) { jebaoAddDevice(jadd.dataset.jebaoAddIp, jadd.dataset.jebaoAddPk, jadd.dataset.jebaoAddUid); return; }
@@ -1383,6 +1402,8 @@ function attachListeners() {
     if (jrange) { jebaoControl(jrange.dataset.jebaoRange, jrange.dataset.jebaoAttr, +jrange.value); return; }
   });
   root.addEventListener('input', e => {
+    // Keep the typed IP in state without re-rendering, so the caret stays put.
+    if (e.target.closest('[data-jebao-ip-input]')) { S.jebaoAddIp = e.target.value; return; }
     const jrange = e.target.closest('[data-jebao-range]');
     if (jrange) {
       const label = jrange.parentElement.querySelector('[data-jebao-range-val]');
@@ -1765,6 +1786,7 @@ async function jebaoDiscover() {
   if (S.jebaoDiscovering) return;
   S.jebaoDiscovering = true;
   S.jebaoError = null;
+  S.jebaoNotice = null;
   render();
   try {
     S.jebaoDiscovered = await API.post('/api/jebao/discover', {});
@@ -1772,6 +1794,30 @@ async function jebaoDiscover() {
     S.jebaoError = e.message;
   }
   S.jebaoDiscovering = false;
+  render();
+}
+
+// Manual add: the server unicast-probes the address first, so a typo or an
+// unreachable device fails here with a message instead of silently sitting in
+// the list as "disconnected".
+async function jebaoAddByIp() {
+  const ip = (S.jebaoAddIp || '').trim();
+  if (!ip) { S.jebaoError = 'Enter the device IP address first'; render(); return; }
+  if (S.jebaoAddingIp) return;
+  S.jebaoAddingIp = true;
+  S.jebaoError = null;
+  S.jebaoNotice = `Probing ${ip}…`;
+  render();
+  try {
+    const meta = await API.post('/api/jebao/devices/by-ip', { ip });
+    S.jebaoAddIp = '';
+    S.jebaoNotice = `Added ${meta.name} at ${meta.ip}`;
+    await fetchJebaoDevices();
+  } catch (e) {
+    S.jebaoError = e.message;
+    S.jebaoNotice = null;
+  }
+  S.jebaoAddingIp = false;
   render();
 }
 

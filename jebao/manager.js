@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { JebaoDevice } = require('./device');
-const { discover } = require('./discovery');
+const { discover, probe } = require('./discovery');
 
 // Chinese enum values from the Gizwits datapoint definitions → English labels.
 const ENUM_LABELS = {
@@ -190,14 +190,44 @@ class JebaoManager {
   }
 
   // ── Discovery ──────────────────────────────────────────────
-  async discover() {
-    const found = await discover();
+  _decorate(d) {
     const known = new Set([...this.deviceMeta.values()].map(m => m.ip));
-    return found.map(d => ({
+    return {
       ...d,
       supported: this.hasDefinition(d.productKey),
       alreadyAdded: known.has(d.ip) || (d.uidAscii && this.devices.has(d.uidAscii)),
-    }));
+    };
+  }
+
+  async discover(opts = {}) {
+    const found = await discover(opts);
+    return found.map(d => this._decorate(d));
+  }
+
+  // Ask one address directly. Devices that never answer the broadcast —
+  // different VLAN, AP client isolation, sleepy Wi-Fi radio — still reply
+  // to a unicast probe.
+  async probeIp(ip) {
+    if (!ip || !/^(\d{1,3}\.){3}\d{1,3}$/.test(ip.trim())) throw new Error('A valid IPv4 address is required');
+    const found = await probe(ip.trim());
+    return found ? this._decorate(found) : null;
+  }
+
+  // Manual add: probe first so we learn the product key and uid, and so a
+  // typo fails here rather than as a silent never-connecting device.
+  async addByIp(ip, { name, productKey } = {}) {
+    const found = await this.probeIp(ip);
+    const pk = productKey || (found && found.productKey);
+    if (!pk)
+      throw new Error(`No Jebao device answered at ${ip}. Check the IP in your router's client list and that the device is on Wi-Fi.`);
+    if (!this.hasDefinition(pk))
+      throw new Error(`Device at ${ip} reports product key ${pk}, which has no model definition yet.`);
+    return this.addDevice({
+      ip: ip.trim(),
+      productKey: pk,
+      name,
+      uid: found ? (found.uidAscii || found.uid) : undefined,
+    });
   }
 
   // ── Snapshots for the UI / AI ──────────────────────────────

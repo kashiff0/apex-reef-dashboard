@@ -684,6 +684,14 @@ app.post('/api/jebao/devices', (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// Manual add for devices that never answer the broadcast scan.
+app.post('/api/jebao/devices/by-ip', async (req, res) => {
+  try {
+    const { ip, name, productKey } = req.body;
+    res.json(await jebao.addByIp(ip, { name, productKey }));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 app.put('/api/jebao/devices/:id', (req, res) => {
   try {
     const { name } = req.body;
