@@ -13,11 +13,23 @@
      · the directed broadcast of every IPv4 interface (e.g. 192.168.1.255)
      · optionally a unicast sweep of each /24 (254 packets, cheap for UDP)
    and we listen on both an ephemeral socket and (best effort) on 12414.
+
+   Every probe and every reply is logged under the [jebao] prefix, so a
+   device that is missing from the dashboard can be told apart from a
+   device that never answered at all:
+       journalctl -u apex-dashboard -f | grep -i jebao
+   Set JEBAO_DEBUG=1 for a hex dump of every reply, parsed or not.
 ════════════════════════════════════════════════════════════ */
 
 const dgram = require('dgram');
 const os = require('os');
 const { DISCOVERY_REQUEST, parsePacket } = require('./protocol');
+
+const DEBUG = process.env.JEBAO_DEBUG === '1';
+const log = (...args) => console.log('[jebao]', ...args);
+const hex = (buf, max = 64) =>
+  buf.subarray(0, max).toString('hex').replace(/(.{2})/g, '$1 ').trim() +
+  (buf.length > max ? ` … (${buf.length} bytes)` : '');
 
 function parseVarlenField(data, offset) {
   if (offset + 2 > data.length) return [null, offset];
@@ -87,26 +99,43 @@ function discover({
   retries = 3,
   retryDelayMs = 400,
   sweep = true,
+  verbose = true,
   onReply = null,
   onSend = null,
 } = {}) {
   return new Promise((resolve) => {
     const devices = new Map();   // key: uid|mac|ip → info
     const sockets = [];
-    let done = false;
+    const startedAt = Date.now();
+    const label = targetIp ? `probe ${targetIp}` : 'discovery';
+    let replies = 0, ignored = 0, done = false;
+    const say = (...args) => { if (verbose) log(`${label}:`, ...args); };
 
     const finish = () => {
       if (done) return;
       done = true;
       for (const s of sockets) { try { s.close(); } catch (_) {} }
-      resolve([...devices.values()]);
+      const list = [...devices.values()];
+      const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+      say(`done in ${secs}s — ${replies} reply/replies (${ignored} not Jebao discovery), ` +
+          `${list.length} device(s)${list.length ? ': ' + list.map(d => `${d.ip} ${d.productKey}`).join(', ') : ''}`);
+      resolve(list);
     };
 
     const handleMessage = (msg, rinfo) => {
+      // Our own broadcast comes back to the 12414 listener — not a reply.
+      if (msg.length === DISCOVERY_REQUEST.length && msg.equals(DISCOVERY_REQUEST)) return;
+      replies++;
       if (onReply) { try { onReply(msg, rinfo); } catch (_) {} }
+      if (DEBUG) say(`raw from ${rinfo.address}:${rinfo.port} — ${hex(msg, 96)}`);
       try {
         const { cmd, payload } = parsePacket(msg);
-        if (cmd !== 0x04) return;
+        if (cmd !== 0x04) {
+          ignored++;
+          say(`${rinfo.address} answered cmd 0x${cmd.toString(16).padStart(2, '0')} ` +
+              `(not a discovery reply), ${msg.length} bytes — ignored`);
+          return;
+        }
         let offset = 0;
         const info = { ip: rinfo.address };
         let field;
@@ -122,17 +151,33 @@ function discover({
         if (field) info.firmware = field.toString('ascii');
         [field, offset] = parseVarlenField(payload, offset);
         if (field) info.productKey = field.toString('ascii');
-        if (!info.productKey) return;
+        if (!info.productKey) {
+          ignored++;
+          say(`${rinfo.address} sent a discovery reply with no product key — ` +
+              `firmware may be unsupported. Payload: ${hex(payload, 48)}`);
+          return;
+        }
         // Broadcast + sweep both reach the same device: key on identity so
         // it lands in the list once.
-        devices.set(info.uidAscii || info.uid || info.mac || info.ip, info);
-      } catch (_) { /* not a Gizwits discovery reply */ }
+        const key = info.uidAscii || info.uid || info.mac || info.ip;
+        const dup = devices.has(key);
+        devices.set(key, info);
+        say(`${dup ? 'again' : 'found'} ${info.ip} — product key ${info.productKey}` +
+            `${info.mac ? `, mac ${info.mac}` : ''}${info.firmware ? `, fw ${info.firmware}` : ''}` +
+            `${info.uidAscii ? `, uid ${info.uidAscii}` : ''}`);
+      } catch (e) {
+        ignored++;
+        say(`${rinfo.address} sent ${msg.length} bytes we could not parse (${e.message}) — ${hex(msg, 48)}`);
+      }
     };
 
     // Secondary listener: some firmware answers to 12414 instead of to our
     // source port. Best effort — if the port is taken we just skip it.
     const listener = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    listener.on('error', () => { try { listener.close(); } catch (_) {} });
+    listener.on('error', (e) => {
+      say(`not listening on ${port} (${e.code || e.message}) — replies to that port will be missed`);
+      try { listener.close(); } catch (_) {}
+    });
     listener.on('message', handleMessage);
     try {
       listener.bind(port, () => { try { listener.setBroadcast(true); } catch (_) {} });
@@ -141,7 +186,7 @@ function discover({
 
     const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     sockets.push(sock);
-    sock.on('error', finish);
+    sock.on('error', (e) => { say(`socket error: ${e.message}`); finish(); });
     sock.on('message', handleMessage);
 
     sock.bind(0, () => {
@@ -152,9 +197,31 @@ function discover({
         : probeTargets({ sweep });
       if (onSend) { try { onSend({ broadcasts, unicasts }); } catch (_) {} }
 
+      if (!targetIp) {
+        for (const net of localNetworks())
+          say(`interface ${net.iface} ${net.address}/${net.netmask} → broadcast ${net.broadcast}`);
+      }
+      say(`probing ${broadcasts.length} broadcast + ${unicasts.length} unicast target(s) on udp/${port}` +
+          `${broadcasts.length ? ' — ' + broadcasts.join(', ') : ''}`);
+
+      const sendErrors = new Set();
       const send = (ip) => {
         if (done) return;
-        try { sock.send(DISCOVERY_REQUEST, port, ip); } catch (_) {}
+        try {
+          sock.send(DISCOVERY_REQUEST, port, ip, (err) => {
+            // One line per distinct failure: a blocked broadcast would
+            // otherwise repeat 254 times.
+            if (err && !sendErrors.has(err.code || err.message)) {
+              sendErrors.add(err.code || err.message);
+              say(`send to ${ip} failed: ${err.code || err.message}`);
+            }
+          });
+        } catch (e) {
+          if (!sendErrors.has(e.message)) {
+            sendErrors.add(e.message);
+            say(`send to ${ip} threw: ${e.message}`);
+          }
+        }
       };
 
       for (let i = 0; i < retries; i++) {

@@ -201,7 +201,12 @@ class JebaoManager {
 
   async discover(opts = {}) {
     const found = await discover(opts);
-    return found.map(d => this._decorate(d));
+    const out = found.map(d => this._decorate(d));
+    for (const d of out)
+      if (!d.supported)
+        console.log(`[jebao] ${d.ip} answered with product key ${d.productKey}, which has no model ` +
+                    `definition — report it to chrisc123/jebao_aqua-homeassistant`);
+    return out;
   }
 
   // Ask one address directly. Devices that never answer the broadcast —
@@ -222,12 +227,14 @@ class JebaoManager {
       throw new Error(`No Jebao device answered at ${ip}. Check the IP in your router's client list and that the device is on Wi-Fi.`);
     if (!this.hasDefinition(pk))
       throw new Error(`Device at ${ip} reports product key ${pk}, which has no model definition yet.`);
-    return this.addDevice({
+    const meta = this.addDevice({
       ip: ip.trim(),
       productKey: pk,
       name,
       uid: found ? (found.uidAscii || found.uid) : undefined,
     });
+    console.log(`[jebao] added ${meta.ip} by IP — ${meta.productKey} (${meta.name})`);
+    return meta;
   }
 
   // ── Snapshots for the UI / AI ──────────────────────────────
